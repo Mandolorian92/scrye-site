@@ -738,6 +738,9 @@ button, input, textarea { font: inherit; color: inherit; }
   gap: clamp(36px, 5vw, 72px);
   align-items: start;
 }
+.about__grid--single {
+  grid-template-columns: 1fr;
+}
 .about__lead {
   font-size: clamp(1.15rem, 2.2vw, 1.45rem);
   font-weight: 300;
