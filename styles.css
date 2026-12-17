@@ -46,13 +46,31 @@ html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
 
 body {
   font-family: var(--font-sans);
-  background: var(--bg);
+  /* Static fallback for no-JS / no-WebGL / reduced-motion visitors —
+     echoes the scene's space-to-ground journey without any motion. */
+  background: linear-gradient(180deg, #0a0b0d 0%, #0e1a26 55%, #0a0b0d 100%) fixed;
   color: var(--text);
   line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   overflow-x: hidden;
 }
+
+/* ---------- scroll-driven 3D scene ----------
+   Fixed full-bleed canvas painted by scene.js. Sits behind all real
+   content (which gets its own stacking context below) and in front
+   of the plain body background above, so it's the thing a no-WebGL
+   or reduced-motion visitor never sees paint over — they just get
+   the static gradient instead. */
+#scene {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 0;
+}
+.nav, #main, .footer { position: relative; z-index: 1; }
 
 a { color: inherit; text-decoration: none; }
 img, svg { display: block; max-width: 100%; }
@@ -315,17 +333,13 @@ button, input, textarea { font: inherit; color: inherit; }
    (recommended: the NASA ISS night-city shot = public domain). Degrades to the
    plain dark hero if the file is absent. */
 .hero__photo {
+  /* The scroll-driven 3D scene (space/satellites) now fills this role;
+     see #scene in the base styles above. Kept as a light vignette so
+     hero text stays readable over whatever the scene is doing. */
   position: absolute;
   inset: 0;
   z-index: 0;
-  background-color: var(--bg);
-  background-image:
-    linear-gradient(90deg, rgba(10,11,13,0.93) 0%, rgba(10,11,13,0.55) 58%, rgba(10,11,13,0.78) 100%),
-    linear-gradient(0deg, rgba(10,11,13,0.92) 0%, rgba(10,11,13,0) 46%),
-    url('assets/hero.jpg');
-  background-size: cover, cover, cover;
-  background-position: center;
-  background-repeat: no-repeat;
+  background-image: radial-gradient(ellipse 70% 60% at 30% 45%, rgba(10,11,13,0.55) 0%, transparent 70%);
 }
 .topo__rings ellipse {
   fill: none;
@@ -435,7 +449,7 @@ button, input, textarea { font: inherit; color: inherit; }
   padding: clamp(72px, 12vh, 132px) 0;
   border-bottom: 1px solid var(--line);
 }
-.section--alt { background: var(--bg-elev); }
+.section--alt { background: rgba(15, 17, 21, 0.45); backdrop-filter: blur(2px); }
 .section__head { margin-bottom: 56px; max-width: 40ch; }
 .section__title {
   font-size: clamp(1.7rem, 4vw, 2.8rem);
@@ -521,7 +535,7 @@ button, input, textarea { font: inherit; color: inherit; }
   border-bottom: 1px solid var(--line);
   background:
     radial-gradient(ellipse 60% 90% at 50% 50%, rgba(214,162,74,0.06), transparent 70%),
-    var(--bg);
+    rgba(10, 11, 13, 0.25);
 }
 .manifesto__line {
   font-size: clamp(1.6rem, 4.6vw, 3.4rem);
