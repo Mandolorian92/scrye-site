@@ -1,12 +1,15 @@
 /* ============================================================
    Scrye — scroll-driven 3D scene
-   Space (starfield + satellites) → orbit (wireframe Earth) →
-   descent (atmosphere) → ground (wireframe terrain).
+   One continuous flight: starfield + satellites in orbit, descending
+   toward a single planet whose near surface deforms, in place, from
+   smooth sphere into wireframe terrain as you approach — then a low
+   skim over that terrain for the rest of the page. No separate
+   objects swap in and out; it's one mesh, one unbroken descent.
 
    Progressive enhancement: if WebGL is unavailable or the visitor
    has requested reduced motion, this script does nothing and the
-   static CSS background (see styles.css, .scene-fallback) is used
-   instead. The page is fully readable either way.
+   static CSS gradient on <body> (see styles.css) is used instead.
+   The page is fully readable either way.
    ============================================================ */
 import * as THREE from "./assets/vendor/three.module.min.js";
 
@@ -32,14 +35,13 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   renderer.setSize(window.innerWidth, window.innerHeight);
 
   var scene = new THREE.Scene();
-  var bgDeep = new THREE.Color(0x0a0b0d);
+  var bgSpace = new THREE.Color(0x0a0b0d);
   var bgAtmo = new THREE.Color(0x0e1a26);
   var bgGround = new THREE.Color(0x0a0b0d);
-  scene.background = bgDeep.clone();
-  scene.fog = new THREE.FogExp2(bgDeep.getHex(), 0);
+  scene.background = bgSpace.clone();
+  scene.fog = new THREE.FogExp2(bgSpace.getHex(), 0);
 
-  var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 2000);
-  camera.position.set(0, 2, 34);
+  var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 2000);
 
   var ACCENT = 0xe8811c;
   var ACCENT_HI = 0xf2963a;
@@ -48,9 +50,9 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   /* ---------------------------------------------------------
      Lights
      --------------------------------------------------------- */
-  scene.add(new THREE.AmbientLight(0x6b7280, 0.6));
-  var sun = new THREE.DirectionalLight(0xffffff, 1.1);
-  sun.position.set(12, 8, 10);
+  scene.add(new THREE.AmbientLight(0x6b7280, 0.65));
+  var sun = new THREE.DirectionalLight(0xffffff, 1.15);
+  sun.position.set(14, 20, 16);
   scene.add(sun);
 
   /* ---------------------------------------------------------
@@ -59,61 +61,123 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   var STAR_COUNT = 4200;
   var starGeo = new THREE.BufferGeometry();
   var starPos = new Float32Array(STAR_COUNT * 3);
-  var starSize = new Float32Array(STAR_COUNT);
   for (var i = 0; i < STAR_COUNT; i++) {
-    var r = 120 + Math.random() * 480;
+    var r = 150 + Math.random() * 550;
     var theta = Math.random() * Math.PI * 2;
     var phi = Math.acos(2 * Math.random() - 1);
     starPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
     starPos[i * 3 + 1] = r * Math.cos(phi);
-    starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
-    starSize[i] = Math.random() * 1.6 + 0.3;
+    starPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 40;
   }
   starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
-  starGeo.setAttribute("size", new THREE.BufferAttribute(starSize, 1));
   var starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.1, sizeAttenuation: true, transparent: true, opacity: 1, depthWrite: false });
   var stars = new THREE.Points(starGeo, starMat);
   scene.add(stars);
 
   /* ---------------------------------------------------------
-     Wireframe Earth (procedural, no textures — avoids any
-     trademark/photo concerns, and matches the brand's wireframe
-     globe mark).
+     Noise (value noise + fbm) — drives both the planet's terrain
+     deformation and marker placement, so they stay in sync.
      --------------------------------------------------------- */
-  var EARTH_R = 9;
-  var earthGroup = new THREE.Group();
-  var earthCore = new THREE.Mesh(
-    new THREE.SphereGeometry(EARTH_R * 0.992, 48, 32),
-    new THREE.MeshStandardMaterial({ color: 0x0c1016, roughness: 1, metalness: 0 })
-  );
-  earthGroup.add(earthCore);
-  var earthWire = new THREE.Mesh(
-    new THREE.SphereGeometry(EARTH_R, 28, 20),
-    new THREE.MeshBasicMaterial({ color: LINE_DIM, wireframe: true, transparent: true, opacity: 0.55 })
-  );
-  earthGroup.add(earthWire);
-  var earthGlow = new THREE.Mesh(
-    new THREE.SphereGeometry(EARTH_R * 1.045, 32, 24),
-    new THREE.MeshBasicMaterial({ color: 0x2f6fa8, transparent: true, opacity: 0.12, side: THREE.BackSide })
-  );
-  earthGroup.add(earthGlow);
-  // A handful of accent "activity" rings to suggest monitored sites.
-  for (var g = 0; g < 5; g++) {
-    var ringLat = (Math.random() - 0.5) * Math.PI * 0.7;
-    var ringLon = Math.random() * Math.PI * 2;
-    var ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.28, 0.34, 24),
-      new THREE.MeshBasicMaterial({ color: ACCENT_HI, transparent: true, opacity: 0.85, side: THREE.DoubleSide })
-    );
-    var rx = EARTH_R * 1.002 * Math.cos(ringLat) * Math.cos(ringLon);
-    var ry = EARTH_R * 1.002 * Math.sin(ringLat);
-    var rz = EARTH_R * 1.002 * Math.cos(ringLat) * Math.sin(ringLon);
-    ring.position.set(rx, ry, rz);
-    ring.lookAt(0, 0, 0);
-    earthGroup.add(ring);
+  function hash(x, y) {
+    var s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
+    return s - Math.floor(s);
   }
-  earthGroup.position.set(0, -14, -10);
-  scene.add(earthGroup);
+  function valueNoise(x, y) {
+    var xi = Math.floor(x), yi = Math.floor(y);
+    var xf = x - xi, yf = y - yi;
+    var a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+    return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
+  }
+  function fbm(x, y) {
+    var total = 0, amp = 0.6, freq = 1, max = 0;
+    for (var o = 0; o < 4; o++) {
+      total += valueNoise(x * freq, y * freq) * amp;
+      max += amp;
+      amp *= 0.5;
+      freq *= 2;
+    }
+    return total / max;
+  }
+
+  /* ---------------------------------------------------------
+     One planet. Far away it's a smooth wireframe sphere; the patch
+     facing the camera's final approach deforms into ground terrain
+     as scroll progresses — same geometry, same mesh, throughout.
+     --------------------------------------------------------- */
+  var PLANET_R = 9;
+  // Sphere center sits directly below the origin, so world-space
+  // point (0,0,0) — our landing/approach target — sits exactly on
+  // its surface, with local "up" there matching world +Y.
+  var PLANET_CENTER = new THREE.Vector3(0, -PLANET_R, 0);
+  var TARGET_DIR = new THREE.Vector3(0, 1, 0); // direction from center to the landing point
+
+  var SPHERE_SEG = 96;
+  var sphereGeo = new THREE.SphereGeometry(PLANET_R, SPHERE_SEG, Math.round(SPHERE_SEG * 0.7));
+  sphereGeo.translate(PLANET_CENTER.x, PLANET_CENTER.y, PLANET_CENTER.z);
+  var basePos = sphereGeo.attributes.position.array.slice(); // pristine sphere, never mutated
+  var liveCount = basePos.length / 3;
+  var dirs = new Float32Array(basePos.length); // per-vertex unit direction from center
+
+  for (var vi = 0; vi < liveCount; vi++) {
+    var bx = basePos[vi * 3] - PLANET_CENTER.x;
+    var by = basePos[vi * 3 + 1] - PLANET_CENTER.y;
+    var bz = basePos[vi * 3 + 2] - PLANET_CENTER.z;
+    var len = Math.sqrt(bx * bx + by * by + bz * bz) || 1;
+    dirs[vi * 3] = bx / len;
+    dirs[vi * 3 + 1] = by / len;
+    dirs[vi * 3 + 2] = bz / len;
+  }
+
+  var planetMat = new THREE.MeshStandardMaterial({
+    color: 0x0c1016, roughness: 1, metalness: 0,
+    polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
+  });
+  var planetFill = new THREE.Mesh(sphereGeo, planetMat);
+  scene.add(planetFill);
+
+  var wireGeo = sphereGeo.clone(); // separate geometry instance, same vertex layout, so we
+  wireGeo.setAttribute("position", sphereGeo.attributes.position); // can share the live buffer each frame
+  var wireMat = new THREE.MeshBasicMaterial({ color: LINE_DIM, wireframe: true, transparent: true, opacity: 0.55, depthWrite: false });
+  var planetWire = new THREE.Mesh(wireGeo, wireMat);
+  planetWire.renderOrder = 1;
+  scene.add(planetWire);
+
+  var glowMat = new THREE.MeshBasicMaterial({ color: 0x2f6fa8, transparent: true, opacity: 0.1, side: THREE.BackSide });
+  var planetGlow = new THREE.Mesh(new THREE.SphereGeometry(PLANET_R * 1.05, 32, 24), glowMat);
+  planetGlow.position.copy(PLANET_CENTER);
+  scene.add(planetGlow);
+
+  /* A handful of accent "sensor" markers near the approach patch,
+     echoing the product's change-detection narrative. Positioned in
+     the same undeformed-direction space as the terrain so they ride
+     the surface as it deforms. */
+  var MARKER_COUNT = 7;
+  var markerDirs = [];
+  for (var m = 0; m < MARKER_COUNT; m++) {
+    var a1 = (Math.random() - 0.5) * 0.9;
+    var a2 = Math.random() * Math.PI * 2;
+    var d = new THREE.Vector3(Math.sin(a1) * Math.cos(a2), Math.cos(a1), Math.sin(a1) * Math.sin(a2));
+    markerDirs.push(d.normalize());
+  }
+  var markerMat = new THREE.MeshBasicMaterial({ color: ACCENT_HI });
+  var markers = markerDirs.map(function () {
+    var mk = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), markerMat);
+    scene.add(mk);
+    return mk;
+  });
+
+  /* Terrain height field, shared by both the deforming planet patch
+     and the marker placement above. `localFactor` is how "landed"
+     this direction is (1 = dead center of the approach patch, 0 =
+     far side of the planet, never deformed). `growth` is how far
+     along the overall descent we are (0 = still a smooth sphere). */
+  function terrainHeight(dir, localFactor, growth) {
+    if (localFactor <= 0 || growth <= 0) return 0;
+    var scale = 5.5;
+    var h = fbm(dir.x * scale, dir.z * scale) * 1.7 + fbm(dir.x * scale * 4, dir.z * scale * 4) * 0.35;
+    return h * localFactor * growth;
+  }
 
   /* ---------------------------------------------------------
      Generic satellites (original geometry — bus + panels +
@@ -175,74 +239,6 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   });
 
   /* ---------------------------------------------------------
-     Wireframe terrain (procedural value-noise displacement —
-     echoes the brand's terrain-mesh motif).
-     --------------------------------------------------------- */
-  function hash(x, y) {
-    var s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-    return s - Math.floor(s);
-  }
-  function valueNoise(x, y) {
-    var xi = Math.floor(x), yi = Math.floor(y);
-    var xf = x - xi, yf = y - yi;
-    var a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
-    var u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
-    return a * (1 - u) * (1 - v) + b * u * (1 - v) + c * (1 - u) * v + d * u * v;
-  }
-  function fbm(x, y) {
-    var total = 0, amp = 0.6, freq = 1, max = 0;
-    for (var o = 0; o < 4; o++) {
-      total += valueNoise(x * freq, y * freq) * amp;
-      max += amp;
-      amp *= 0.5;
-      freq *= 2;
-    }
-    return total / max;
-  }
-
-  var TERRAIN_SIZE = 240;
-  var TERRAIN_SEG = 110;
-  var terrainGeo = new THREE.PlaneGeometry(TERRAIN_SIZE, TERRAIN_SIZE, TERRAIN_SEG, TERRAIN_SEG);
-  terrainGeo.rotateX(-Math.PI / 2);
-  var tPos = terrainGeo.attributes.position;
-  for (var vi = 0; vi < tPos.count; vi++) {
-    var vx = tPos.getX(vi), vz = tPos.getZ(vi);
-    var h = fbm(vx * 0.02, vz * 0.02) * 9 + fbm(vx * 0.08, vz * 0.08) * 1.6;
-    tPos.setY(vi, h);
-  }
-  terrainGeo.computeVertexNormals();
-
-  var terrainFill = new THREE.Mesh(
-    terrainGeo,
-    new THREE.MeshStandardMaterial({ color: 0x0b0e13, roughness: 1, metalness: 0 })
-  );
-  var terrainWire = new THREE.Mesh(
-    terrainGeo,
-    new THREE.MeshBasicMaterial({ color: LINE_DIM, wireframe: true, transparent: true, opacity: 0.5 })
-  );
-  var terrainGroup = new THREE.Group();
-  terrainGroup.add(terrainFill, terrainWire);
-  terrainGroup.position.set(0, -24, 0);
-  terrainGroup.visible = false;
-  scene.add(terrainGroup);
-
-  /* A sparse grid of accent "sensor" pulses on the terrain, echoing
-     the change-detection product narrative. */
-  var markers = new THREE.Group();
-  for (var m = 0; m < 10; m++) {
-    var mx = (Math.random() - 0.5) * TERRAIN_SIZE * 0.7;
-    var mz = (Math.random() - 0.5) * TERRAIN_SIZE * 0.7;
-    var my = fbm(mx * 0.02, mz * 0.02) * 9 + fbm(mx * 0.08, mz * 0.08) * 1.6;
-    var marker = new THREE.Mesh(
-      new THREE.SphereGeometry(0.22, 10, 8),
-      new THREE.MeshBasicMaterial({ color: ACCENT_HI })
-    );
-    marker.position.set(mx, my + 0.2, mz);
-    markers.add(marker);
-  }
-  terrainGroup.add(markers);
-
-  /* ---------------------------------------------------------
      Scroll progress
      --------------------------------------------------------- */
   function getProgress() {
@@ -267,16 +263,17 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   var camLookAt = new THREE.Vector3();
   var tmpColor = new THREE.Color();
 
-  /* Keyframes across the journey. Each stop defines camera
-     position/target, background/fog color, and layer visibility. */
+  /* One continuous flight path: far above the planet, in through a
+     smooth descent, to a low skim over the now-textured surface. No
+     stop is a different "scene" — it's the same point in space, the
+     camera just keeps moving toward and then past it. */
   var KF = [
-    { t: 0.00, cam: [0, 2, 34], look: [0, 0, -12], fogD: 0.0 },
-    { t: 0.14, cam: [0, 3, 24], look: [0, -2, -12], fogD: 0.0 },
-    { t: 0.30, cam: [2, -2, 15], look: [0, -8, -10], fogD: 0.002 },
-    { t: 0.48, cam: [0, -10, 8], look: [0, -16, -6], fogD: 0.01 },
-    { t: 0.62, cam: [0, -18, 4], look: [0, -22, -8], fogD: 0.016 },
-    { t: 0.80, cam: [0, -19.4, 10], look: [0, -22, -6], fogD: 0.02 },
-    { t: 1.00, cam: [0, -19.8, 9], look: [0, -22.4, -6], fogD: 0.022 }
+    { t: 0.00, cam: [0, 46, 96], look: [0, -2, 0] },
+    { t: 0.18, cam: [0, 24, 54], look: [0, -1, 0] },
+    { t: 0.38, cam: [0, 9, 24], look: [0, 0, -2] },
+    { t: 0.58, cam: [0, 2.2, 7], look: [0, 0.4, -4] },
+    { t: 0.74, cam: [0, 0.9, 1.5], look: [0, 0.5, -8] },
+    { t: 1.00, cam: [0, 0.75, -9], look: [0, 0.5, -20] }
   ];
 
   function sampleKF(key, p) {
@@ -284,10 +281,7 @@ import * as THREE from "./assets/vendor/three.module.min.js";
       if (p >= KF[k].t && p <= KF[k + 1].t) {
         var local = smoothstep(KF[k].t, KF[k + 1].t, p);
         var a = KF[k][key], b = KF[k + 1][key];
-        if (Array.isArray(a)) {
-          return [lerp(a[0], b[0], local), lerp(a[1], b[1], local), lerp(a[2], b[2], local)];
-        }
-        return lerp(a, b, local);
+        return [lerp(a[0], b[0], local), lerp(a[1], b[1], local), lerp(a[2], b[2], local)];
       }
     }
     return KF[KF.length - 1][key];
@@ -314,6 +308,9 @@ import * as THREE from "./assets/vendor/three.module.min.js";
     if (running) lastTime = performance.now();
   });
 
+  var livePos = sphereGeo.attributes.position;
+  var lastDeformGrowth = -1;
+
   function tick() {
     requestAnimationFrame(tick);
     if (!running) return;
@@ -330,30 +327,34 @@ import * as THREE from "./assets/vendor/three.module.min.js";
     camLookAt.set(lookPos[0], lookPos[1], lookPos[2]);
     camera.lookAt(camLookAt);
 
-    var fogD = sampleKF("fogD", p);
-    scene.fog.density = fogD;
+    // How "landed" we are drives: terrain growth, fog, sky color,
+    // and star/satellite visibility — all from the same signal, so
+    // everything changes together as one continuous approach.
+    var growth = smoothstep(0.3, 0.85, p);
+    var altitude01 = 1 - smoothstep(0.35, 0.78, p); // 1 = deep space, 0 = on the ground
 
-    var bgT1 = smoothstep(0.18, 0.5, p);
+    scene.fog.density = lerp(0, 0.03, growth);
+    var bgT1 = smoothstep(0.15, 0.45, p);
     var bgT2 = smoothstep(0.55, 0.85, p);
-    lerpColor(tmpColor, bgDeep, bgAtmo, bgT1);
+    lerpColor(tmpColor, bgSpace, bgAtmo, bgT1);
     lerpColor(tmpColor, tmpColor, bgGround, bgT2);
     scene.background.copy(tmpColor);
     scene.fog.color.copy(tmpColor);
 
-    stars.material.opacity = 1 - smoothstep(0.12, 0.42, p);
-    stars.visible = stars.material.opacity > 0.01;
+    stars.material.opacity = altitude01;
+    stars.visible = altitude01 > 0.01;
 
-    var satOpacity = 1 - smoothstep(0.1, 0.32, p);
+    var satOpacity = 1 - smoothstep(0.05, 0.3, p); // visible near the top only
     var t = elapsed;
     satellites.forEach(function (s) {
       var o = s.cfg;
       var ang = o.phase + t * o.speed;
       s.mesh.position.set(
         Math.cos(ang) * o.radius,
-        Math.sin(ang * 0.6) * o.radius * o.tilt + 2,
-        Math.sin(ang) * o.radius - 8
+        Math.sin(ang * 0.6) * o.radius * o.tilt + 14,
+        Math.sin(ang) * o.radius - 30
       );
-      s.mesh.lookAt(0, 0, -8);
+      s.mesh.lookAt(0, 10, -30);
       s.mesh.visible = satOpacity > 0.02;
       s.mesh.traverse(function (obj) {
         if (obj.material) {
@@ -363,25 +364,40 @@ import * as THREE from "./assets/vendor/three.module.min.js";
       });
     });
 
-    var earthReveal = smoothstep(0.02, 0.22, p) * (1 - smoothstep(0.42, 0.6, p));
-    earthGroup.visible = earthReveal > 0.01;
-    earthGroup.traverse(function (obj) {
-      if (obj.material && obj.material.transparent !== undefined) {
-        if (obj === earthWire) obj.material.opacity = 0.55 * earthReveal;
-        else if (obj === earthGlow) obj.material.opacity = 0.12 * earthReveal;
+    // Deform only the patch of the sphere facing the approach
+    // direction; recompute just often enough to stay smooth without
+    // redoing ~7k vertices every frame once settled at an extreme.
+    if (Math.abs(growth - lastDeformGrowth) > 0.0008) {
+      lastDeformGrowth = growth;
+      for (var vi2 = 0; vi2 < liveCount; vi2++) {
+        var dx = dirs[vi2 * 3], dy = dirs[vi2 * 3 + 1], dz = dirs[vi2 * 3 + 2];
+        var facing = dx * TARGET_DIR.x + dy * TARGET_DIR.y + dz * TARGET_DIR.z;
+        var localFactor = smoothstep(0.55, 0.985, facing);
+        var h = localFactor > 0 ? terrainHeight({ x: dx, z: dz }, localFactor, growth) : 0;
+        var r = PLANET_R + h;
+        livePos.array[vi2 * 3] = PLANET_CENTER.x + dx * r;
+        livePos.array[vi2 * 3 + 1] = PLANET_CENTER.y + dy * r;
+        livePos.array[vi2 * 3 + 2] = PLANET_CENTER.z + dz * r;
       }
-    });
-    earthGroup.rotation.y = t * 0.02;
+      livePos.needsUpdate = true;
+      sphereGeo.computeVertexNormals();
 
-    var terrainReveal = smoothstep(0.38, 0.6, p);
-    terrainGroup.visible = terrainReveal > 0.01;
-    terrainWire.material.opacity = 0.5 * terrainReveal;
-    terrainFill.material.opacity = terrainReveal;
-    terrainFill.material.transparent = true;
-    markers.children.forEach(function (mk, idx) {
-      var pulse = 0.6 + 0.4 * Math.sin(t * 2 + idx);
-      mk.scale.setScalar(pulse);
+      markers.forEach(function (mk, idx) {
+        var d = markerDirs[idx];
+        var facing2 = d.dot(TARGET_DIR);
+        var localFactor2 = smoothstep(0.55, 0.985, facing2);
+        var h2 = terrainHeight({ x: d.x, z: d.z }, localFactor2, growth);
+        var r2 = PLANET_R + h2 + 0.12;
+        mk.position.set(PLANET_CENTER.x + d.x * r2, PLANET_CENTER.y + d.y * r2, PLANET_CENTER.z + d.z * r2);
+        mk.visible = localFactor2 > 0.2 && growth > 0.15;
+      });
+    }
+    markers.forEach(function (mk, idx) {
+      if (mk.visible) mk.scale.setScalar(0.6 + 0.4 * Math.sin(t * 2 + idx));
     });
+
+    planetWire.material.opacity = 0.55;
+    planetGlow.material.opacity = 0.1 * (1 - growth * 0.7);
 
     renderer.render(scene, camera);
   }
