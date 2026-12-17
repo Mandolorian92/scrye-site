@@ -74,6 +74,33 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   var stars = new THREE.Points(starGeo, starMat);
   scene.add(stars);
 
+  /* Soft color in the deep-space backdrop so the opening isn't a flat
+     black void — two large, low-opacity radial-gradient sprites, far
+     behind the planet. Generated on a canvas; no image asset needed. */
+  function radialSprite(hex, size) {
+    var cv = document.createElement("canvas");
+    cv.width = cv.height = size;
+    var ctx = cv.getContext("2d");
+    var c = new THREE.Color(hex);
+    var rgb = Math.round(c.r * 255) + "," + Math.round(c.g * 255) + "," + Math.round(c.b * 255);
+    var grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    grad.addColorStop(0, "rgba(" + rgb + ",0.55)");
+    grad.addColorStop(0.5, "rgba(" + rgb + ",0.16)");
+    grad.addColorStop(1, "rgba(" + rgb + ",0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+    var tex = new THREE.CanvasTexture(cv);
+    return new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  }
+  var nebulaA = new THREE.Sprite(radialSprite(0xb9823c, 256));
+  nebulaA.scale.set(420, 420, 1);
+  nebulaA.position.set(-140, 60, -380);
+  scene.add(nebulaA);
+  var nebulaB = new THREE.Sprite(radialSprite(0x2f6fa8, 256));
+  nebulaB.scale.set(520, 520, 1);
+  nebulaB.position.set(160, -40, -460);
+  scene.add(nebulaB);
+
   /* ---------------------------------------------------------
      Noise (value noise + fbm) — drives both the planet's terrain
      deformation and marker placement, so they stay in sync.
@@ -112,12 +139,26 @@ import * as THREE from "./assets/vendor/three.module.min.js";
   var PLANET_CENTER = new THREE.Vector3(0, -PLANET_R, 0);
   var TARGET_DIR = new THREE.Vector3(0, 1, 0); // direction from center to the landing point
 
+  var NOISE_SCALE = 5.5; // shared with terrainHeight() below, so color and height agree
+
   var SPHERE_SEG = 96;
   var sphereGeo = new THREE.SphereGeometry(PLANET_R, SPHERE_SEG, Math.round(SPHERE_SEG * 0.7));
   sphereGeo.translate(PLANET_CENTER.x, PLANET_CENTER.y, PLANET_CENTER.z);
   var basePos = sphereGeo.attributes.position.array.slice(); // pristine sphere, never mutated
   var liveCount = basePos.length / 3;
   var dirs = new Float32Array(basePos.length); // per-vertex unit direction from center
+
+  // Land/ocean coloring, echoing the brand's amber topographic-contour
+  // look (see assets/terrain-mesh.svg) rather than a flat gray ball.
+  // Driven by the same noise field as the terrain height below, so
+  // high ground reads warm and low ground reads like deep water.
+  var OCEAN = new THREE.Color(0x0c2238);
+  var SHALLOW = new THREE.Color(0x1f4d63);
+  var LAND = new THREE.Color(0x6b5230);
+  var HIGHLAND = new THREE.Color(0xd6a24a); // exact brand contour-line color
+
+  var colors = new Float32Array(basePos.length);
+  var tmpCol = new THREE.Color();
 
   for (var vi = 0; vi < liveCount; vi++) {
     var bx = basePos[vi * 3] - PLANET_CENTER.x;
@@ -127,10 +168,23 @@ import * as THREE from "./assets/vendor/three.module.min.js";
     dirs[vi * 3] = bx / len;
     dirs[vi * 3 + 1] = by / len;
     dirs[vi * 3 + 2] = bz / len;
+
+    var n = fbm((bx / len) * NOISE_SCALE, (bz / len) * NOISE_SCALE);
+    if (n < 0.42) {
+      tmpCol.copy(OCEAN).lerp(SHALLOW, smoothstep(0.2, 0.42, n));
+    } else if (n < 0.5) {
+      tmpCol.copy(SHALLOW).lerp(LAND, smoothstep(0.42, 0.5, n));
+    } else {
+      tmpCol.copy(LAND).lerp(HIGHLAND, smoothstep(0.5, 0.82, n));
+    }
+    colors[vi * 3] = tmpCol.r;
+    colors[vi * 3 + 1] = tmpCol.g;
+    colors[vi * 3 + 2] = tmpCol.b;
   }
+  sphereGeo.setAttribute("color", new THREE.BufferAttribute(colors, 3));
 
   var planetMat = new THREE.MeshStandardMaterial({
-    color: 0x0c1016, roughness: 1, metalness: 0,
+    vertexColors: true, roughness: 0.92, metalness: 0,
     polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1
   });
   var planetFill = new THREE.Mesh(sphereGeo, planetMat);
@@ -138,7 +192,7 @@ import * as THREE from "./assets/vendor/three.module.min.js";
 
   var wireGeo = sphereGeo.clone(); // separate geometry instance, same vertex layout, so we
   wireGeo.setAttribute("position", sphereGeo.attributes.position); // can share the live buffer each frame
-  var wireMat = new THREE.MeshBasicMaterial({ color: LINE_DIM, wireframe: true, transparent: true, opacity: 0.55, depthWrite: false });
+  var wireMat = new THREE.MeshBasicMaterial({ color: 0x8893a3, wireframe: true, transparent: true, opacity: 0.4, depthWrite: false });
   var planetWire = new THREE.Mesh(wireGeo, wireMat);
   planetWire.renderOrder = 1;
   scene.add(planetWire);
@@ -174,8 +228,7 @@ import * as THREE from "./assets/vendor/three.module.min.js";
      along the overall descent we are (0 = still a smooth sphere). */
   function terrainHeight(dir, localFactor, growth) {
     if (localFactor <= 0 || growth <= 0) return 0;
-    var scale = 5.5;
-    var h = fbm(dir.x * scale, dir.z * scale) * 1.7 + fbm(dir.x * scale * 4, dir.z * scale * 4) * 0.35;
+    var h = fbm(dir.x * NOISE_SCALE, dir.z * NOISE_SCALE) * 1.7 + fbm(dir.x * NOISE_SCALE * 4, dir.z * NOISE_SCALE * 4) * 0.35;
     return h * localFactor * growth;
   }
 
