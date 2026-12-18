@@ -1,0 +1,113 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Code-art render test</title>
+<style>
+  html, body { margin: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+  #webgl { position: fixed; inset: 0; visibility: hidden; }
+  #art { position: fixed; inset: 0; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; font: 13px monospace; background: rgba(0,0,0,0.6); padding: 8px 12px; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="hud">drag to orbit, scroll to zoom</div>
+<canvas id="webgl"></canvas>
+<script type="module">
+import * as THREE from "./assets/vendor/three.module.min.js";
+import { loadRealTerrain } from "./terrain.js";
+import { createCodeArt } from "./codeart.js";
+
+var webglCanvas = document.getElementById("webgl");
+var renderer = new THREE.WebGLRenderer({ canvas: webglCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(window.innerWidth, window.innerHeight);
+
+var scene = new THREE.Scene();
+scene.background = new THREE.Color(0x000000);
+var camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 500);
+
+scene.add(new THREE.AmbientLight(0x8899aa, 0.8));
+var sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(15, 30, 15);
+scene.add(sun);
+
+// Generic satellite, reused from scene.js
+function makeSatellite() {
+  var sat = new THREE.Group();
+  var busMat = new THREE.MeshStandardMaterial({ color: 0xcdd3da, roughness: 0.5, metalness: 0.4 });
+  var panelMat = new THREE.MeshStandardMaterial({ color: 0x3fa7e0, roughness: 0.3, metalness: 0.2, emissive: 0x0a3050, emissiveIntensity: 0.6 });
+  var trimMat = new THREE.MeshStandardMaterial({ color: 0xe8811c, roughness: 0.4, metalness: 0.3 });
+  var bus = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.9), busMat);
+  sat.add(bus);
+  var trim = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.08, 0.94), trimMat);
+  trim.position.y = 0.32; sat.add(trim);
+  [-1, 1].forEach(function (side) {
+    var panel = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.04, 0.7), panelMat);
+    panel.position.x = side * 1.6; sat.add(panel);
+  });
+  return sat;
+}
+var sat = makeSatellite();
+sat.scale.setScalar(4);
+sat.position.set(-8, 14, 2);
+sat.rotation.set(0.3, 0.6, 0.1);
+scene.add(sat);
+
+var terrainHandle = null;
+loadRealTerrain("assets/terrain/").then(function (h) {
+  terrainHandle = h;
+  h.setMode("colored");
+  scene.add(h.group);
+});
+
+var art = createCodeArt({ cellSize: 10 });
+document.getElementById("art") || document.body.appendChild(art.canvas);
+art.canvas.id = "art";
+function doResize() {
+  art.resize(window.innerWidth, window.innerHeight);
+  var grid = art.getGridSize();
+  // Render the WebGL scene directly at the small grid resolution --
+  // the ascii effect only ever samples this many pixels, and
+  // rendering (then reading back) at full window resolution first
+  // was the actual bottleneck.
+  renderer.setSize(grid.cols, grid.rows, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+doResize();
+window.addEventListener("resize", doResize);
+
+var radius = 40, theta = 0.6, phi = 1.1;
+function updateCam() {
+  camera.position.set(radius * Math.sin(phi) * Math.sin(theta), radius * Math.cos(phi) + 6, radius * Math.sin(phi) * Math.cos(theta));
+  camera.lookAt(0, 4, 0);
+}
+updateCam();
+var dragging = false, lastX = 0, lastY = 0;
+webglCanvas.addEventListener("pointerdown", function (e) { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+window.addEventListener("pointerup", function () { dragging = false; });
+window.addEventListener("pointermove", function (e) {
+  if (!dragging) return;
+  theta -= (e.clientX - lastX) * 0.006;
+  phi = Math.min(Math.PI * 0.49, Math.max(0.15, phi - (e.clientY - lastY) * 0.006));
+  lastX = e.clientX; lastY = e.clientY;
+  updateCam();
+});
+window.addEventListener("wheel", function (e) {
+  radius = Math.min(90, Math.max(8, radius + e.deltaY * 0.03));
+  updateCam();
+});
+art.canvas.style.cursor = "grab";
+art.canvas.addEventListener("pointerdown", function (e) { dragging = true; lastX = e.clientX; lastY = e.clientY; });
+
+function tick() {
+  requestAnimationFrame(tick);
+  renderer.render(scene, camera);
+  art.draw(webglCanvas);
+}
+tick();
+</script>
+</body>
+</html>
