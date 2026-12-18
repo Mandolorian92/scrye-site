@@ -1,0 +1,270 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Orbit to street — code-art sequence</title>
+<style>
+  html, body { margin: 0; background: #000; overflow-x: hidden; }
+  body { height: 600vh; }
+  #webgl { position: fixed; inset: 0; visibility: hidden; }
+  #art { position: fixed; inset: 0; z-index: 1; }
+  #hud { position: fixed; top: 10px; left: 10px; color: #fff; font: 13px monospace; background: rgba(0,0,0,0.6); padding: 8px 12px; z-index: 20; }
+</style>
+</head>
+<body>
+<div id="hud">p=<span id="p">0</span> stage=<span id="stage">orbit</span></div>
+<canvas id="webgl"></canvas>
+<script type="module">
+import * as THREE from "./assets/vendor/three.module.min.js";
+import { loadRealTerrain } from "./terrain.js";
+import { createStreetScene } from "./streetscene.js";
+import { createCodeArt } from "./codeart.js";
+
+var webglCanvas = document.getElementById("webgl");
+var renderer = new THREE.WebGLRenderer({ canvas: webglCanvas, antialias: true });
+renderer.setPixelRatio(1);
+
+var scene = new THREE.Scene();
+var bgSpace = new THREE.Color(0x05060a);
+var bgAtmo = new THREE.Color(0x0e1a26);
+var bgGround = new THREE.Color(0x11151a);
+scene.background = bgSpace.clone();
+scene.fog = new THREE.FogExp2(bgGround.getHex(), 0.0);
+
+var camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.05, 2000);
+
+scene.add(new THREE.AmbientLight(0x8899aa, 0.8));
+var sun = new THREE.DirectionalLight(0xffffff, 1.3);
+sun.position.set(20, 30, 10);
+scene.add(sun);
+
+/* ---------- Starfield ---------- */
+var STAR_COUNT = 2500;
+var starGeo = new THREE.BufferGeometry();
+var starPos = new Float32Array(STAR_COUNT * 3);
+for (var i = 0; i < STAR_COUNT; i++) {
+  var r = 150 + Math.random() * 550;
+  var theta = Math.random() * Math.PI * 2;
+  var phi = Math.acos(2 * Math.random() - 1);
+  starPos[i*3] = r * Math.sin(phi) * Math.cos(theta);
+  starPos[i*3+1] = r * Math.cos(phi) - 20;
+  starPos[i*3+2] = r * Math.sin(phi) * Math.sin(theta);
+}
+starGeo.setAttribute("position", new THREE.BufferAttribute(starPos, 3));
+var starMat = new THREE.PointsMaterial({ color: 0xffffff, size: 1.1, sizeAttenuation: true, transparent: true, opacity: 1, depthWrite: false });
+var stars = new THREE.Points(starGeo, starMat);
+scene.add(stars);
+
+/* ---------- Distant wireframe planet ---------- */
+// Positioned so its near-top surface sits at the origin, where the
+// real terrain patch also sits -- the planet and the terrain share
+// the same point in space as the camera descends, instead of being
+// two visibly disconnected objects.
+var PLANET_R = 70;
+var PLANET_CENTER = new THREE.Vector3(0, -PLANET_R, 0);
+var planetWire = new THREE.Mesh(
+  new THREE.SphereGeometry(PLANET_R, 40, 28),
+  new THREE.MeshBasicMaterial({ color: 0x8893a3, wireframe: true, transparent: true, opacity: 0.5 })
+);
+planetWire.position.copy(PLANET_CENTER);
+scene.add(planetWire);
+var planetGlow = new THREE.Mesh(
+  new THREE.SphereGeometry(PLANET_R * 1.04, 32, 24),
+  new THREE.MeshBasicMaterial({ color: 0x2f6fa8, transparent: true, opacity: 0.12, side: THREE.BackSide })
+);
+planetGlow.position.copy(PLANET_CENTER);
+scene.add(planetGlow);
+
+/* ---------- Generic satellites, circling continuously ---------- */
+function makeSatellite() {
+  var sat = new THREE.Group();
+  var busMat = new THREE.MeshStandardMaterial({ color: 0xcdd3da, roughness: 0.5, metalness: 0.4 });
+  var panelMat = new THREE.MeshStandardMaterial({ color: 0x15314d, roughness: 0.35, metalness: 0.2, emissive: 0x0a1930, emissiveIntensity: 0.4 });
+  var trimMat = new THREE.MeshStandardMaterial({ color: 0xe8811c, roughness: 0.4, metalness: 0.3 });
+  var bus = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.62, 0.9), busMat);
+  sat.add(bus);
+  var trim = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.08, 0.94), trimMat);
+  trim.position.y = 0.32; sat.add(trim);
+  [-1, 1].forEach(function (side) {
+    var arm = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.3, 6), busMat);
+    arm.rotation.z = Math.PI / 2; arm.position.x = side * 0.46; sat.add(arm);
+    var panel = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.04, 0.7), panelMat);
+    panel.position.x = side * (0.46 + 0.3 + 0.85); sat.add(panel);
+  });
+  var dish = new THREE.Mesh(new THREE.ConeGeometry(0.34, 0.22, 16, 1, true), busMat);
+  dish.rotation.x = Math.PI; dish.position.set(0, 0.1, 0.62); sat.add(dish);
+  return sat;
+}
+var satellites = [];
+// Scaled well beyond real proportions -- at orbital viewing distance a
+// true-to-scale satellite is a fraction of a character cell in the
+// low-res render target the code-art pass samples, so it simply
+// vanishes. Everything else in this stylized scene is already
+// non-literal scale; the satellites need to be legible, not accurate.
+[{ radius: 95, speed: 0.08, phase: 0, scale: 13 },
+ { radius: 118, speed: -0.06, phase: 2.1, scale: 10 }].forEach(function (o) {
+  var sat = makeSatellite();
+  sat.scale.setScalar(o.scale);
+  scene.add(sat);
+  satellites.push({ mesh: sat, cfg: o });
+});
+
+/* ---------- Real semi-urban terrain ---------- */
+var terrainHandle = null;
+loadRealTerrain("assets/terrain-urban/").then(function (handle) {
+  terrainHandle = handle;
+  terrainHandle.setMode("colored");
+  terrainHandle.group.visible = false;
+  scene.add(handle.group);
+});
+
+/* ---------- Procedural street scene (ground stage) ---------- */
+var street = createStreetScene({ length: 220 });
+street.group.visible = false;
+scene.add(street.group);
+var STREET_EYE_Y = 1.65;
+var streetZStart = -street.length / 2 + 8;
+var streetZEnd = street.length / 2 - 20;
+
+/* ---------- Camera keyframes: orbit (t=0) -> terrain close zoom (t~0.82) ---------- */
+var KF = [
+  { t: 0.00, cam: [0, 70, 230],   look: [0, -15, 0] },
+  { t: 0.16, cam: [0, 36, 95],    look: [0, -7, 0] },
+  { t: 0.32, cam: [-2, 22, 48],   look: [0, -3, 0] },
+  { t: 0.50, cam: [-4, 12, 22],   look: [0, -1.5, 0] },
+  { t: 0.66, cam: [-8, 6, 9.5],   look: [0, 0, 0] },
+  { t: 0.78, cam: [-2, 3, 4.2],   look: [0, 0, 0] },
+  { t: 0.88, cam: [-0.35, 0.8, 1.0], look: [0, 0.1, 0] }
+];
+var KF_T_MAX = KF[KF.length - 1].t;
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+function smoothstep(e0, e1, x) { var t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t); }
+function lerpColor(out, a, b, t) { out.copy(a).lerp(b, t); return out; }
+
+function sampleKF(key, p) {
+  for (var k = 0; k < KF.length - 1; k++) {
+    if (p >= KF[k].t && p <= KF[k + 1].t) {
+      var local = smoothstep(KF[k].t, KF[k + 1].t, p);
+      var a = KF[k][key], b = KF[k + 1][key];
+      return [lerp(a[0], b[0], local), lerp(a[1], b[1], local), lerp(a[2], b[2], local)];
+    }
+  }
+  return KF[KF.length - 1][key];
+}
+
+/* ---------- Code-art render pass ---------- */
+var art = createCodeArt({ cellSize: 10 });
+document.body.appendChild(art.canvas);
+art.canvas.id = "art";
+
+function doResize() {
+  art.resize(window.innerWidth, window.innerHeight);
+  var grid = art.getGridSize();
+  renderer.setSize(grid.cols, grid.rows, false);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+}
+doResize();
+window.addEventListener("resize", doResize);
+
+var progress = 0, smoothProgress = 0;
+function onScroll() {
+  var max = document.documentElement.scrollHeight - window.innerHeight;
+  progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+}
+window.addEventListener("scroll", onScroll, { passive: true });
+onScroll();
+
+var pEl = document.getElementById("p"), stageEl = document.getElementById("stage");
+var tmpColor = new THREE.Color();
+var inStreet = false;
+
+// Threshold where the "hidden cut" happens: camera is rushed in very
+// close to the terrain surface (filling the frame edge-to-edge with
+// texture, same as the earlier tablet-transition trick), which is
+// where the instantaneous swap to the street scene is hidden.
+var SWAP_P = 0.90;
+var STREET_START_P = 0.90;
+
+function tick() {
+  requestAnimationFrame(tick);
+  smoothProgress = lerp(smoothProgress, progress, 0.08);
+  var p = smoothProgress;
+  var t = performance.now() / 1000;
+
+  if (p < STREET_START_P) {
+    // --- Orbit -> descent -> terrain close zoom ---
+    var kfP = Math.min(KF_T_MAX, (p / STREET_START_P) * KF_T_MAX);
+    var camPos = sampleKF("cam", kfP);
+    var lookPos = sampleKF("look", kfP);
+    camera.position.set(camPos[0], camPos[1], camPos[2]);
+    camera.lookAt(lookPos[0], lookPos[1], lookPos[2]);
+
+    if (inStreet) { street.group.visible = false; inStreet = false; }
+    if (terrainHandle) terrainHandle.group.visible = true;
+
+    var spaceT = 1 - smoothstep(0.30, 0.55, p);
+    scene.fog.density = lerp(0.0, 0.05, smoothstep(0.60, 0.80, p));
+    var bgT1 = smoothstep(0.30, 0.55, p);
+    lerpColor(tmpColor, bgSpace, bgAtmo, bgT1);
+    lerpColor(tmpColor, tmpColor, bgGround, smoothstep(0.55, 0.80, p));
+    scene.background.copy(tmpColor);
+    scene.fog.color.copy(tmpColor);
+
+    stars.material.opacity = spaceT;
+    stars.visible = spaceT > 0.01;
+
+    var planetReveal = 1 - smoothstep(0.35, 0.55, p);
+    planetWire.material.opacity = 0.5 * planetReveal;
+    planetGlow.material.opacity = 0.12 * planetReveal;
+    planetWire.rotation.y += 0.0006;
+
+    var satOpacity = 1 - smoothstep(0.30, 0.48, p);
+    satellites.forEach(function (s) {
+      var o = s.cfg;
+      var ang = o.phase + t * o.speed;
+      s.mesh.position.set(
+        PLANET_CENTER.x + Math.cos(ang) * o.radius,
+        PLANET_CENTER.y + PLANET_R + Math.sin(ang * 0.5) * 30,
+        PLANET_CENTER.z + Math.sin(ang) * o.radius
+      );
+      s.mesh.lookAt(PLANET_CENTER);
+      s.mesh.visible = satOpacity > 0.02;
+      s.mesh.traverse(function (obj) {
+        if (obj.material) { obj.material.transparent = true; obj.material.opacity = satOpacity; }
+      });
+    });
+
+    stageEl.textContent = p < 0.3 ? "orbit" : (p < 0.55 ? "descent" : "terrain");
+  } else {
+    // --- Street level ---
+    if (!inStreet) {
+      if (terrainHandle) terrainHandle.group.visible = false;
+      street.group.visible = true;
+      inStreet = true;
+    }
+    var sp = smoothstep(STREET_START_P, 1.0, p);
+    var z = lerp(streetZStart, streetZEnd, sp);
+    camera.position.set(0, STREET_EYE_Y, z);
+    camera.lookAt(0, STREET_EYE_Y + 0.15, z + 10);
+
+    scene.background.copy(bgGround);
+    scene.fog.color.copy(bgGround);
+    scene.fog.density = lerp(0.05, 0.018, sp);
+    stars.visible = false;
+    planetWire.material.opacity = 0;
+    planetGlow.material.opacity = 0;
+    satellites.forEach(function (s) { s.mesh.visible = false; });
+
+    stageEl.textContent = "street";
+  }
+
+  pEl.textContent = p.toFixed(2);
+  renderer.render(scene, camera);
+  art.draw(webglCanvas);
+}
+tick();
+</script>
+</body>
+</html>
