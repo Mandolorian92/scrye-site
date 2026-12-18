@@ -80,10 +80,35 @@ export function loadRealTerrain(basePath) {
     var group = new THREE.Group();
     group.add(colored, analytical);
 
+    function heightAt(x, z) {
+      var u = (x / WORLD_SIZE) + 0.5;
+      var v = 1 - ((z / WORLD_SIZE) + 0.5);
+      var px = Math.min(hw - 1, Math.max(0, Math.round(u * (hw - 1))));
+      var py = Math.min(hh - 1, Math.max(0, Math.round(v * (hh - 1))));
+      return (hd[(py * hw + px) * 4] / 255) * reliefUnits;
+    }
+
+    // The highest point on this patch — a real, known-good spot to aim
+    // the camera at for a close approach, instead of a guessed position
+    // that might sit above or below the actual surface.
+    var peak = { x: 0, z: 0, y: -Infinity };
+    for (var py2 = 0; py2 < hh; py2 += 4) {
+      for (var px2 = 0; px2 < hw; px2 += 4) {
+        var g2 = hd[(py2 * hw + px2) * 4] / 255;
+        if (g2 * reliefUnits > peak.y) {
+          peak.y = g2 * reliefUnits;
+          peak.x = ((px2 / (hw - 1)) - 0.5) * WORLD_SIZE;
+          peak.z = -(((py2 / (hh - 1)) - 0.5) * WORLD_SIZE);
+        }
+      }
+    }
+
     return {
       group: group,
       reliefUnits: reliefUnits,
       worldSize: WORLD_SIZE,
+      peak: peak,
+      heightAt: heightAt,
       setMode: function (mode) {
         // mode: "colored" | "analytical"
         colored.visible = mode === "colored";
